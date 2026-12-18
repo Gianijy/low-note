@@ -19,11 +19,14 @@ enum JBLProtocol {
 
     /// "Send me device-info token 0x44 (battery)".
     static let batteryRequest: [UInt8] = [0xAA, 0x13, 0x02, 0x00, 0x44]
+    /// Fallback: "Send all device-info tokens" (includes 0x44).
+    static let infoRequest: [UInt8] = [0xAA, 0x11, 0x00]
 
     /// Product IDs as they appear in the advertisement (little-endian bytes).
     /// Only models listed here are picked up. Add a model only after it has
     /// been confirmed on real hardware.
     static let knownProducts: [[UInt8]: String] = [
+        [0xe3, 0x20]: "JBL Charge 6",
         [0xe4, 0x20]: "JBL Go 4",
     ]
 
@@ -35,17 +38,25 @@ enum JBLProtocol {
         return knownProducts[[b[2], b[3]]]
     }
 
-    /// Parses a notification of the form
+    /// Parses one or more packed AA-framed notifications of the form
     ///   AA 12 <len> <device index> 44 <value>
     /// where value bit 7 = charging and bits 0-6 = percent.
     /// Returns nil for any other notification.
     static func batteryReading(fromNotification data: Data) -> BatteryReading? {
         let b = [UInt8](data)
-        guard b.count >= 6, b[0] == 0xAA, b[1] == 0x12 else { return nil }
-        let length = Int(b[2])
-        guard length >= 3, b.count >= 3 + length, b[4] == 0x44 else { return nil }
-        let value = b[5]
-        return BatteryReading(percent: min(Int(value & 0x7f), 100), charging: value & 0x80 != 0)
+        var offset = 0
+        while offset + 3 <= b.count, b[offset] == 0xAA {
+            let cmd = b[offset + 1]
+            let length = Int(b[offset + 2])
+            let end = offset + 3 + length
+            guard end <= b.count else { return nil }
+            if cmd == 0x12, length >= 3, b[offset + 4] == 0x44 {
+                let value = b[offset + 5]
+                return BatteryReading(percent: min(Int(value & 0x7f), 100), charging: value & 0x80 != 0)
+            }
+            offset = end
+        }
+        return nil
     }
 }
 

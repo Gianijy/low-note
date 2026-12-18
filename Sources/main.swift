@@ -22,6 +22,7 @@ let pollInterval: TimeInterval = 180   // seconds between readings
 let attemptTimeout: TimeInterval = 20  // give up on one reading after this
 let staleAfter: TimeInterval = 600     // no reading for this long = speaker off
 let speakerKey = "speakerID"
+let speakerModelKey = "speakerModel"
 
 final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CBPeripheralDelegate,
                  UNUserNotificationCenterDelegate, NSMenuDelegate {
@@ -57,7 +58,7 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CBPe
         menu.addItem(infoItem)
         menu.addItem(seenItem)
         menu.addItem(.separator())
-        menu.addItem(item("Refresh Now", #selector(poll), key: "r"))
+        menu.addItem(item("Refresh Now", #selector(refreshNow), key: "r"))
         menu.addItem(item("Forget This Speaker", #selector(forgetSpeaker), key: ""))
         menu.addItem(.separator())
         alertsOffItem.target = self
@@ -95,6 +96,12 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CBPe
         }
     }
 
+    @objc func refreshNow() {
+        finish()
+        seenItem.title = "Refreshing…"
+        poll()
+    }
+
     // One reading: scan -> connect -> ask -> disconnect.
     @objc func poll() {
         guard central.state == .poweredOn, !busy else { return }
@@ -114,6 +121,7 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CBPe
     /// Lets the user switch to a different speaker: the next one found is kept.
     @objc func forgetSpeaker() {
         UserDefaults.standard.removeObject(forKey: speakerKey)
+        UserDefaults.standard.removeObject(forKey: speakerModelKey)
         finish()
         lastRead = nil
         seenItem.title = ""
@@ -124,6 +132,7 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CBPe
     func finish() {
         central.stopScan()
         if let p = peripheral, p.state != .disconnected { central.cancelPeripheralConnection(p) }
+        peripheral = nil
         busy = false
     }
 
@@ -133,13 +142,13 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CBPe
               let data = adv[CBAdvertisementDataManufacturerDataKey] as? Data,
               let model = JBLProtocol.product(fromManufacturerData: data) else { return }
 
-        // Stick to the first speaker seen so a neighbour's is ignored.
-        let id = p.identifier.uuidString
-        if let saved = UserDefaults.standard.string(forKey: speakerKey) {
-            if saved != id { return }
+        // Stick to the saved speaker model across BLE address rotations (Charge 6 rotates its random address).
+        if let savedModel = UserDefaults.standard.string(forKey: speakerModelKey) {
+            if savedModel != model { return }
         } else {
-            UserDefaults.standard.set(id, forKey: speakerKey)
+            UserDefaults.standard.set(model, forKey: speakerModelKey)
         }
+        UserDefaults.standard.set(p.identifier.uuidString, forKey: speakerKey)
 
         speakerName = model
         peripheral = p
@@ -167,10 +176,16 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CBPe
         guard let n = s.characteristics?.first(where: { $0.uuid == notifyID }),
               let w = s.characteristics?.first(where: { $0.uuid == writeID }) else { finish(); return }
         p.setNotifyValue(true, for: n)
+        let thisAttempt = attempt
         // Give the subscription a moment to take effect before asking.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self, self.busy, p.state == .connected else { return }
+            guard let self, self.busy, self.attempt == thisAttempt, p.state == .connected else { return }
             p.writeValue(Data(JBLProtocol.batteryRequest), for: w, type: .withResponse)
+        }
+        // Fallback: if a model (e.g. Charge 6) ignores single-token 0x13, request all info tokens (0x11).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self, self.busy, self.attempt == thisAttempt, p.state == .connected else { return }
+            p.writeValue(Data(JBLProtocol.infoRequest), for: w, type: .withResponse)
         }
     }
 
@@ -269,6 +284,8 @@ final class App: NSObject, NSApplicationDelegate, CBCentralManagerDelegate, CBPe
 
     func markStaleIfNeeded() {
         guard let t = lastRead else { show(title: " –", info: "Speaker not found. Is it on and nearby?"); return }
+        let f = DateFormatter(); f.timeStyle = .short
+        seenItem.title = "Last read \(f.string(from: t))"
         if Date().timeIntervalSince(t) > staleAfter { show(title: " –", info: "Speaker off or out of range") }
     }
 

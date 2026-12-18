@@ -52,16 +52,23 @@ let padded = Data([0xFF, 0xFF, 0xAA, 0x12, 0x03, 0x00, 0x44, 0xBC])
 expect(JBLProtocol.batteryReading(fromNotification: padded.dropFirst(2)),
        BatteryReading(percent: 60, charging: true), "works on a Data slice")
 
+// Packed frames in a single notification
+expect(reading([0xAA, 0x12, 0x04, 0x00, 0x42, 0x20, 0xE3, 0xAA, 0x12, 0x03, 0x00, 0x44, 0xBC]),
+       BatteryReading(percent: 60, charging: true), "packed notification finds battery token")
+
 // Advertisements
 // Trailing device-specific bytes are zeroed; only the first four matter here.
 expect(product([0x57, 0x00, 0xE4, 0x20, 0x01, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]), "JBL Go 4",
        "Go 4 advertisement")
+expect(product([0x57, 0x00, 0xE3, 0x20, 0x01, 0xB0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]), "JBL Charge 6",
+       "Charge 6 advertisement")
 expect(product([0x57, 0x00, 0x40, 0x20, 0x01, 0x74, 0x00, 0x00]), nil, "unsupported Harman product is ignored")
 expect(product([0x4C, 0x00, 0xE4, 0x20]), nil, "other manufacturer is ignored")
 expect(product([0x57, 0x00, 0xE4]), nil, "short advertisement is ignored")
 
 // The request the app sends
 expect(JBLProtocol.batteryRequest, [0xAA, 0x13, 0x02, 0x00, 0x44], "battery request bytes")
+expect(JBLProtocol.infoRequest, [0xAA, 0x11, 0x00], "fallback info request bytes")
 
 // Low battery alert
 func r(_ percent: Int, charging: Bool = false) -> BatteryReading {
